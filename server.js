@@ -6,7 +6,7 @@ for (const k of ['SUPABASE_URL', 'SUPABASE_ANON_KEY', 'GEMINI_API_KEY', 'YOUTUBE
   if (!E[k]) { console.error('Missing env: ' + k); process.exit(1); }
 const sb = createClient(E.SUPABASE_URL, E.SUPABASE_ANON_KEY);
 const app = express();
-app.use(cors({ origin: (E.ALLOWED_ORIGIN || '*').split(',') })); // production me apni site ka URL daalo
+app.use(cors({ origin: E.ALLOWED_ORIGIN ? E.ALLOWED_ORIGIN.split(',').map(x => x.trim()) : '*' })); // production me apni site ka URL daalo
 app.use(express.json({ limit: '50kb' }));
 
 const wrap = fn => (req, res) => fn(req, res).catch(e => { console.error(e.message); if (!res.headersSent) res.status(500).json({ error: 'Server me gadbad, thodi der baad try karo' }); });
