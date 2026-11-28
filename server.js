@@ -56,7 +56,7 @@ app.post('/api/ai', auth, limit('ai', 20), wrap(async (req, res) => {
   const { tool, input } = req.body;
   if (!SYS[tool]) return res.status(400).json({ error: 'Galat tool' });
   if (input == null) return res.status(400).json({ error: 'Input daalo' });
-  const model = E.GEMINI_MODEL || 'gemini-2.5-flash'; // model naam badalna ho to env me GEMINI_MODEL set karo
+  const model = E.GEMINI_MODEL || 'gemini-3.6-flash'; // model naam badalna ho to env me GEMINI_MODEL set karo
   const r = await F(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
     method: 'POST',
     headers: { 'x-goog-api-key': E.GEMINI_API_KEY, 'content-type': 'application/json' },
@@ -72,6 +72,29 @@ app.post('/api/ai', auth, limit('ai', 20), wrap(async (req, res) => {
   if (tool === 'manager') return res.json({ text });
   try { res.json(JSON.parse(text.replace(/```json|```/g, '').trim())); }
   catch { res.status(502).json({ error: 'AI ka jawab samajh nahi aaya, dobara try karo' }); }
+}));
+
+
+// AI image generation (Gemini image model). Body: { prompt, kind: 'logo'|'thumbnail'|'banner' }
+const IMG = {
+  logo: ['1:1', 'A clean professional YouTube channel logo, centered, bold shapes, high contrast, no watermark. '],
+  thumbnail: ['16:9', 'An eye-catching YouTube thumbnail, bold readable text, high contrast, expressive, no watermark. '],
+  banner: ['16:9', 'A YouTube channel banner, keep all important content in the center, no watermark. ']
+};
+app.post('/api/image', auth, limit('img', 5), wrap(async (req, res) => {
+  const { prompt, kind } = req.body, c = IMG[kind];
+  if (!c || typeof prompt !== 'string' || prompt.trim().length < 5 || prompt.length > 500) return res.status(400).json({ error: 'Prompt 5 se 500 akshar ka likho' });
+  const model = E.GEMINI_IMAGE_MODEL || 'gemini-3.1-flash-image';
+  const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+    method: 'POST', signal: AbortSignal.timeout(90000),
+    headers: { 'x-goog-api-key': E.GEMINI_API_KEY, 'content-type': 'application/json' },
+    body: JSON.stringify({ contents: [{ parts: [{ text: c[1] + prompt.trim() }] }], generationConfig: { responseModalities: ['IMAGE'], imageConfig: { aspectRatio: c[0] } } })
+  });
+  if (!r.ok) { console.error('gemini-image', r.status, await r.text()); return res.status(502).json({ error: 'Image AI abhi available nahi hai (model ya billing check karo)' }); }
+  const part = ((await r.json()).candidates?.[0]?.content?.parts || []).find(p => (p.inlineData || p.inline_data));
+  const d = part && (part.inlineData || part.inline_data), mime = d?.mimeType || d?.mime_type || '';
+  if (!d?.data || !/^image\/(png|jpeg|webp)$/.test(mime)) return res.status(502).json({ error: 'AI ne image nahi banayi. Prompt badal ke try karo.' });
+  res.json({ image: `data:${mime};base64,${d.data}` });
 }));
 
 app.get('/health', (_, r) => r.send('ok'));
