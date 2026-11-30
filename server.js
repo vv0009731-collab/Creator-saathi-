@@ -135,24 +135,66 @@ const clean = (v, n) => String(v ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').t
 app.post('/api/tournament', ipLimit(5), wrap(async (req, res) => {
   const b = req.body || {};
   if (b.website) return res.json({ ok: true });                      // honeypot: bots ko chup-chaap ok
-  const d = { ign: clean(b.ign, 40), uid: clean(b.uid, 12), team: clean(b.team, 40), mode: clean(b.mode, 10), city: clean(b.city, 40), phone: clean(b.phone, 16) };
+  const d = { ign: clean(b.ign, 40), uid: clean(b.uid, 12), team: clean(b.team, 40), mode: clean(b.mode, 10), city: clean(b.city, 40), phone: clean(b.phone, 16), utr: clean(b.utr, 12) || undefined };
   if (d.ign.length < 2) return res.status(400).json({ error: 'Free Fire naam likho' });
   if (!/^\d{8,12}$/.test(d.uid)) return res.status(400).json({ error: 'UID sirf number hona chahiye (8-12 digit)' });
   if (!['Solo', 'Duo', 'Squad'].includes(d.mode)) return res.status(400).json({ error: 'Mode chuno' });
   if (!/^\+?\d{10,13}$/.test(d.phone)) return res.status(400).json({ error: 'Sahi WhatsApp number likho' });
+  if (E.REQUIRE_UTR === '1' && !/^\d{12}$/.test(d.utr || '')) return res.status(400).json({ error: 'Payment ka 12 digit UTR number likho' });
   if (b.agree !== true) return res.status(400).json({ error: 'Sehmati ka box tick karo' });
   let saved = false;
   if (E.SUPABASE_SERVICE_KEY) {                                      // DB me bhi save (backup)
     const r = await F(`${E.SUPABASE_URL}/rest/v1/tournament_regs`, { method: 'POST',
       headers: { apikey: E.SUPABASE_SERVICE_KEY, Authorization: 'Bearer ' + E.SUPABASE_SERVICE_KEY, 'content-type': 'application/json', Prefer: 'return=minimal' }, body: JSON.stringify(d) });
-    if (r.status === 409) return res.status(409).json({ error: 'Ye UID pehle se registered hai' });
+    if (r.status === 409) return res.status(409).json({ error: 'Ye UID ya UTR pehle se registered hai' });
     saved = r.ok; if (!r.ok) console.error('db', r.status);
   }
-  const msg = `🔥 Free Fire Tournament Registration\nNaam: ${d.ign}\nUID: ${d.uid}\nTeam: ${d.team || '-'}\nMode: ${d.mode}\nCity: ${d.city || '-'}\nWhatsApp: ${d.phone}`;
+  const msg = `🔥 Free Fire Tournament Registration\nNaam: ${d.ign}\nUID: ${d.uid}\nTeam: ${d.team || '-'}\nMode: ${d.mode}\nCity: ${d.city || '-'}\nWhatsApp: ${d.phone}${d.utr ? '\nUTR (payment check karo): ' + d.utr : ''}`;
   const [w, t] = await Promise.all([sendWA(msg).catch(e => { console.error('wa', e.message); return false; }), sendTG(msg).catch(e => { console.error('tg', e.message); return false; })]);
   const sent = w || t;
   if (!sent && !saved) return res.status(502).json({ error: 'Registration abhi nahi ho pa rahi, thodi der baad try karo' });
   res.json({ ok: true });
+}));
+
+
+// ===== REAL trending: YouTube "most popular" India (30 min cache) =====
+const TCAT = { Sab: null, Gaming: '20', Entertainment: '24', Comedy: '23', Vlog: '22', Education: '27', Music: '10' };
+const tcache = new Map();
+app.get('/api/trending', ipLimit(60), wrap(async (req, res) => {
+  const cat = Object.prototype.hasOwnProperty.call(TCAT, req.query.cat) ? req.query.cat : 'Sab', hit = tcache.get(cat);
+  if (hit && Date.now() - hit.t < 18e5) return res.json({ items: hit.items });
+  const r = await F(`https://www.googleapis.com/youtube/v3/videos?part=snippet,statistics&chart=mostPopular&regionCode=IN&maxResults=12${TCAT[cat] ? '&videoCategoryId=' + TCAT[cat] : ''}&key=${E.YOUTUBE_API_KEY}`);
+  if (r.status === 400 || r.status === 404) return res.json({ items: [] });
+  if (!r.ok) { console.error('yt-trending', r.status); return res.status(502).json({ error: 'YouTube abhi jawab nahi de raha' }); }
+  const items = ((await r.json()).items || []).map(v => ({ id: v.id, title: v.snippet.title, channel: v.snippet.channelTitle, views: +v.statistics?.viewCount || 0, thumb: v.snippet.thumbnails?.medium?.url || '' }));
+  tcache.set(cat, { t: Date.now(), items }); res.json({ items });
+}));
+
+// ===== REAL best upload time: user ke apne videos ke views se (median), IST =====
+const BK = [['Subah (5 se 12)', h => h >= 5 && h < 12], ['Dopahar (12 se 5)', h => h >= 12 && h < 17], ['Shaam (5 se 9)', h => h >= 17 && h < 21], ['Raat (9 se subah 5)', h => h >= 21 || h < 5]];
+const DY = ['Ravivar', 'Somvar', 'Mangalvar', 'Budhvar', 'Guruvar', 'Shukravar', 'Shanivar'];
+const median = a => { const b = [...a].sort((x, y) => x - y), m = b.length >> 1; return b.length % 2 ? b[m] : Math.round((b[m - 1] + b[m]) / 2); };
+function analyzeTimes(videos, now = Date.now()) {
+  const old = videos.filter(v => now - new Date(v.at) > 3 * 864e5);             // 3 din se purane videos (views settle ho chuke)
+  const ist = v => new Date(new Date(v.at).getTime() + 19800000);                 // UTC -> IST
+  const buckets = BK.map(([name, f]) => { const g = old.filter(v => f(ist(v).getUTCHours())); return { name, n: g.length, med: g.length ? median(g.map(v => v.views)) : 0 }; });
+  const days = DY.map((name, d) => { const g = old.filter(v => ist(v).getUTCDay() === d); return { name, n: g.length, med: g.length ? median(g.map(v => v.views)) : 0 }; });
+  const top = a => { const c = a.filter(x => x.n >= 2), p = c.length ? c : a.filter(x => x.n >= 1); return p.sort((x, y) => y.med - x.med)[0]; };
+  return { n: old.length, reliable: old.length >= 12, buckets: buckets.filter(b => b.n), days: days.filter(d => d.n), best: { bucket: top(buckets)?.name || '-', day: top(days)?.name || '-' } };
+}
+app.post('/api/besttime', auth, limit('bt', 20), wrap(async (req, res) => {
+  const link = String(req.body.link || '').slice(0, 200), h = link.match(/@[\w.-]+/), id = link.match(/channel\/(UC[\w-]+)/);
+  if (!h && !id) return res.status(400).json({ error: '@handle ya /channel/ wala link do' });
+  const q = h ? `forHandle=${encodeURIComponent(h[0])}` : `id=${id[1]}`, K = E.YOUTUBE_API_KEY;
+  const c = (await (await F(`https://www.googleapis.com/youtube/v3/channels?part=contentDetails&${q}&key=${K}`)).json()).items?.[0];
+  if (!c) return res.status(404).json({ error: 'Channel nahi mila' });
+  const pl = await (await F(`https://www.googleapis.com/youtube/v3/playlistItems?part=contentDetails&maxResults=50&playlistId=${c.contentDetails.relatedPlaylists.uploads}&key=${K}`)).json();
+  const ids = (pl.items || []).map(i => i.contentDetails.videoId).join(',');
+  if (!ids) return res.status(404).json({ error: 'Is channel par videos nahi mile' });
+  const v = await (await F(`https://www.googleapis.com/youtube/v3/videos?part=snippet,statistics&id=${ids}&key=${K}`)).json();
+  const out = analyzeTimes((v.items || []).map(x => ({ at: x.snippet.publishedAt, views: +x.statistics?.viewCount || 0 })));
+  if (out.n < 3) return res.status(422).json({ error: 'Abhi kam videos hain (3 din se purane kam se kam 3 chahiye)' });
+  res.json(out);
 }));
 
 app.get('/health', (_, r) => r.send('ok'));
