@@ -6,6 +6,7 @@ for (const k of ['SUPABASE_URL', 'SUPABASE_ANON_KEY', 'GEMINI_API_KEY', 'YOUTUBE
   if (!E[k]) { console.error('Missing env: ' + k); process.exit(1); }
 const sb = createClient(E.SUPABASE_URL, E.SUPABASE_ANON_KEY);
 const app = express();
+app.set('trust proxy', 1); // Render ke peeche asli IP padhne ke liye
 app.use(cors({ origin: E.ALLOWED_ORIGIN ? E.ALLOWED_ORIGIN.split(',').map(x => x.trim()) : '*' })); // production me apni site ka URL daalo
 app.use(express.json({ limit: '50kb' }));
 
@@ -95,6 +96,63 @@ app.post('/api/image', auth, limit('img', 5), wrap(async (req, res) => {
   const d = part && (part.inlineData || part.inline_data), mime = d?.mimeType || d?.mime_type || '';
   if (!d?.data || !/^image\/(png|jpeg|webp)$/.test(mime)) return res.status(502).json({ error: 'AI ne image nahi banayi. Prompt badal ke try karo.' });
   res.json({ image: `data:${mime};base64,${d.data}` });
+}));
+
+
+// ===== Free Fire Tournament registration -> owner ke WhatsApp pe (number user ko kabhi nahi dikhta) =====
+const ipHits = new Map();
+const ipLimit = max => (req, res, next) => {
+  const k = req.ip, now = Date.now(), a = (ipHits.get(k) || []).filter(t => now - t < 36e5);
+  if (a.length >= max) return res.status(429).json({ error: 'Bahut zyada koshish, 1 ghante baad try karo' });
+  a.push(now); ipHits.set(k, a); next();
+};
+async function sendWA(text) {
+  const to = E.OWNER_WHATSAPP; if (!to) return false;               // e.g. +919999999999
+  if (E.CALLMEBOT_APIKEY) {                                          // Option A: CallMeBot (unofficial, simple)
+    const r = await F(`https://api.callmebot.com/whatsapp.php?phone=${encodeURIComponent(to)}&text=${encodeURIComponent(text)}&apikey=${encodeURIComponent(E.CALLMEBOT_APIKEY)}`);
+    return r.ok;
+  }
+  if (E.WA_TOKEN && E.WA_PHONE_ID) {                                 // Option B: Meta WhatsApp Cloud API (official)
+    const r = await F(`https://graph.facebook.com/${E.WA_API_VERSION || 'v21.0'}/${E.WA_PHONE_ID}/messages`, {
+      method: 'POST', headers: { Authorization: 'Bearer ' + E.WA_TOKEN, 'content-type': 'application/json' },
+      body: JSON.stringify({ messaging_product: 'whatsapp', to: to.replace(/\D/g, ''), type: 'text', text: { body: text } })
+    });
+    if (!r.ok) console.error('wa-cloud', r.status, (await r.text()).slice(0, 300));
+    return r.ok;
+  }
+  return false;
+}
+async function sendTG(text) {                                       // Telegram bot (official, free)
+  if (!E.TELEGRAM_BOT_TOKEN || !E.TELEGRAM_CHAT_ID) return false;
+  const r = await F(`https://api.telegram.org/bot${E.TELEGRAM_BOT_TOKEN}/sendMessage`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ chat_id: E.TELEGRAM_CHAT_ID, text })
+  });
+  if (!r.ok) console.error('telegram', r.status);
+  return r.ok;
+}
+const clean = (v, n) => String(v ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, n);
+app.post('/api/tournament', ipLimit(5), wrap(async (req, res) => {
+  const b = req.body || {};
+  if (b.website) return res.json({ ok: true });                      // honeypot: bots ko chup-chaap ok
+  const d = { ign: clean(b.ign, 40), uid: clean(b.uid, 12), team: clean(b.team, 40), mode: clean(b.mode, 10), city: clean(b.city, 40), phone: clean(b.phone, 16) };
+  if (d.ign.length < 2) return res.status(400).json({ error: 'Free Fire naam likho' });
+  if (!/^\d{8,12}$/.test(d.uid)) return res.status(400).json({ error: 'UID sirf number hona chahiye (8-12 digit)' });
+  if (!['Solo', 'Duo', 'Squad'].includes(d.mode)) return res.status(400).json({ error: 'Mode chuno' });
+  if (!/^\+?\d{10,13}$/.test(d.phone)) return res.status(400).json({ error: 'Sahi WhatsApp number likho' });
+  if (b.agree !== true) return res.status(400).json({ error: 'Sehmati ka box tick karo' });
+  let saved = false;
+  if (E.SUPABASE_SERVICE_KEY) {                                      // DB me bhi save (backup)
+    const r = await F(`${E.SUPABASE_URL}/rest/v1/tournament_regs`, { method: 'POST',
+      headers: { apikey: E.SUPABASE_SERVICE_KEY, Authorization: 'Bearer ' + E.SUPABASE_SERVICE_KEY, 'content-type': 'application/json', Prefer: 'return=minimal' }, body: JSON.stringify(d) });
+    if (r.status === 409) return res.status(409).json({ error: 'Ye UID pehle se registered hai' });
+    saved = r.ok; if (!r.ok) console.error('db', r.status);
+  }
+  const msg = `🔥 Free Fire Tournament Registration\nNaam: ${d.ign}\nUID: ${d.uid}\nTeam: ${d.team || '-'}\nMode: ${d.mode}\nCity: ${d.city || '-'}\nWhatsApp: ${d.phone}`;
+  const [w, t] = await Promise.all([sendWA(msg).catch(e => { console.error('wa', e.message); return false; }), sendTG(msg).catch(e => { console.error('tg', e.message); return false; })]);
+  const sent = w || t;
+  if (!sent && !saved) return res.status(502).json({ error: 'Registration abhi nahi ho pa rahi, thodi der baad try karo' });
+  res.json({ ok: true });
 }));
 
 app.get('/health', (_, r) => r.send('ok'));
