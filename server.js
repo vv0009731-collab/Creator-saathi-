@@ -145,7 +145,7 @@ app.post('/api/tournament', ipLimit(5), wrap(async (req, res) => {
   let saved = false;
   if (E.SUPABASE_SERVICE_KEY) {                                      // DB me bhi save (backup)
     const r = await F(`${E.SUPABASE_URL}/rest/v1/tournament_regs`, { method: 'POST',
-      headers: { apikey: E.SUPABASE_SERVICE_KEY, Authorization: 'Bearer ' + E.SUPABASE_SERVICE_KEY, 'content-type': 'application/json', Prefer: 'return=minimal' }, body: JSON.stringify(d) });
+      headers: { apikey: E.SUPABASE_SERVICE_KEY, ...(E.SUPABASE_SERVICE_KEY.startsWith('sb_') ? {} : { Authorization: 'Bearer ' + E.SUPABASE_SERVICE_KEY }), 'content-type': 'application/json', Prefer: 'return=minimal' }, body: JSON.stringify(d) });
     if (r.status === 409) return res.status(409).json({ error: 'Ye UID ya UTR pehle se registered hai' });
     saved = r.ok; if (!r.ok) console.error('db', r.status);
   }
